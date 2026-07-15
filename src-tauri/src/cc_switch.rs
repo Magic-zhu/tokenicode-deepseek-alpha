@@ -57,9 +57,44 @@ pub struct ModelMapping {
     pub providerModel: String,
 }
 
-/// Fallback model used when the cc-switch env does not specify one.
-const DEFAULT_OPUS_MODEL: &str = "deepseek-v4-pro";
-const DEFAULT_FLASH_MODEL: &str = "deepseek-v4-flash";
+/// Fallback models used when the cc-switch env does not specify one.
+///
+/// These MUST be real upstream model IDs, not TOKENICODE's internal display
+/// aliases (`deepseek-v4-pro` / `deepseek-v4-flash`). CC-Switch "claude"
+/// providers are typically passthrough relays that receive the real Claude
+/// model names Claude Code sends — forwarding an internal alias the upstream
+/// doesn't recognize produces `400 [1211] 模型不存在`. So we fall back to the
+/// canonical per-tier Claude IDs (mirroring inherit mode / CC-Switch itself).
+const DEFAULT_OPUS_MODEL: &str = "claude-opus-4-6";
+const DEFAULT_SONNET_MODEL: &str = "claude-sonnet-4-6";
+const DEFAULT_HAIKU_MODEL: &str = "claude-haiku-4-5-20251001";
+
+/// Strip a CC-Switch context-window routing marker from a model code.
+///
+/// CC-Switch stores model codes like `GLM-5.2[1M]` / `MiniMax-M3[1M]`, where the
+/// trailing `[1M]` (or `[200k]`, …) is a routing annotation — NOT part of the
+/// upstream model code. Forwarding it verbatim makes the upstream reject the
+/// request with `400 [1211] 模型不存在`; the bare `GLM-5.2` is the real code
+/// (it is exactly what CC-Switch also stores in `ANTHROPIC_DEFAULT_*_MODEL_NAME`).
+/// TOKENICODE declares the 1M window separately via `contextWindowMode`, so the
+/// stored model code must stay clean. Values without such a marker (e.g. the
+/// real `deepseek-v4-pro` code) are returned unchanged.
+fn strip_context_marker(model: &str) -> String {
+    let trimmed = model.trim();
+    if trimmed.ends_with(']') {
+        if let Some(open) = trimmed.rfind('[') {
+            let inner = trimmed[open + 1..trimmed.len() - 1].trim();
+            let mut chars = inner.chars();
+            let is_size_marker = !inner.is_empty()
+                && inner.chars().any(|c| c.is_ascii_digit())
+                && chars.all(|c| c.is_ascii_digit() || matches!(c, 'm' | 'M' | 'k' | 'K'));
+            if is_size_marker {
+                return trimmed[..open].trim().to_string();
+            }
+        }
+    }
+    trimmed.to_string()
+}
 
 /// Find cc-switch database file in the standard location.
 pub fn find_cc_switch_db() -> Option<PathBuf> {
@@ -169,17 +204,31 @@ pub fn cc_switch_to_tokenicode(
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
     };
-    let default_model = env_string("ANTHROPIC_MODEL");
+    // CC-Switch stores two env keys per tier:
+    //   ANTHROPIC_DEFAULT_OPUS_MODEL=GLM-5.2[1M]   (routing marker)
+    //   ANTHROPIC_DEFAULT_OPUS_MODEL_NAME=GLM-5.2 (clean upstream code)
+    // Prefer the _NAME variant if present, since it is always clean.
+    let env_model_name = |key: &str| -> Option<String> {
+        env_string(&format!("{}_NAME", key)).or_else(|| env_string(key))
+    };
+    let default_model = env_string("ANTHROPIC_MODEL")
+        .or_else(|| env_string("ANTHROPIC_MODEL_NAME"));
 
-    let opus_model = env_string("ANTHROPIC_DEFAULT_OPUS_MODEL")
-        .or_else(|| default_model.clone())
-        .unwrap_or_else(|| DEFAULT_OPUS_MODEL.to_string());
-    let sonnet_model = env_string("ANTHROPIC_DEFAULT_SONNET_MODEL")
-        .or_else(|| default_model.clone())
-        .unwrap_or_else(|| DEFAULT_FLASH_MODEL.to_string());
-    let haiku_model = env_string("ANTHROPIC_DEFAULT_HAIKU_MODEL")
-        .or_else(|| default_model)
-        .unwrap_or_else(|| DEFAULT_FLASH_MODEL.to_string());
+    let opus_model = strip_context_marker(
+        &env_model_name("ANTHROPIC_DEFAULT_OPUS_MODEL")
+            .or_else(|| default_model.clone())
+            .unwrap_or_else(|| DEFAULT_OPUS_MODEL.to_string()),
+    );
+    let sonnet_model = strip_context_marker(
+        &env_model_name("ANTHROPIC_DEFAULT_SONNET_MODEL")
+            .or_else(|| default_model.clone())
+            .unwrap_or_else(|| DEFAULT_SONNET_MODEL.to_string()),
+    );
+    let haiku_model = strip_context_marker(
+        &env_model_name("ANTHROPIC_DEFAULT_HAIKU_MODEL")
+            .or_else(|| default_model)
+            .unwrap_or_else(|| DEFAULT_HAIKU_MODEL.to_string()),
+    );
 
     // Carry over non-ANTHROPIC env vars (e.g. API_TIMEOUT_MS) as extra_env.
     let extra_env: HashMap<String, String> = env
@@ -354,6 +403,37 @@ mod tests {
     }
 
     #[test]
+    fn test_convert_falls_back_to_real_claude_ids_when_no_model_env() {
+        // A passthrough relay: only base URL + auth token, no model env vars.
+        // Regression guard for 400 [1211] 模型不存在 — the fallbacks MUST be real
+        // upstream Claude model IDs, never TOKENICODE's internal deepseek-v4-*
+        // display aliases (which the upstream doesn't recognize).
+        let row = CCSwitchProvider {
+            id: "passthrough".into(),
+            app_type: "claude".into(),
+            name: "relay".into(),
+            settings_config: r#"{"env":{"ANTHROPIC_BASE_URL":"https://relay.example.com","ANTHROPIC_AUTH_TOKEN":"k"}}"#.into(),
+            meta: r#"{"apiFormat":"anthropic"}"#.into(),
+            is_current: false,
+            created_at: None,
+            sort_index: None,
+        };
+        let tp = cc_switch_to_tokenicode(&row).expect("conversion should succeed");
+        assert_eq!(tp.modelMappings[0].tier, "opus");
+        assert_eq!(tp.modelMappings[0].providerModel, "claude-opus-4-6");
+        assert_eq!(tp.modelMappings[1].tier, "sonnet");
+        assert_eq!(tp.modelMappings[1].providerModel, "claude-sonnet-4-6");
+        assert_eq!(tp.modelMappings[2].tier, "haiku");
+        assert_eq!(tp.modelMappings[2].providerModel, "claude-haiku-4-5-20251001");
+        assert!(
+            tp.modelMappings
+                .iter()
+                .all(|m| !m.providerModel.contains("deepseek-v4-")),
+            "must never fall back to internal deepseek-v4-* aliases (causes 400 [1211])"
+        );
+    }
+
+    #[test]
     fn test_convert_skips_missing_base_url() {
         let row = CCSwitchProvider {
             id: "z".into(),
@@ -367,5 +447,63 @@ mod tests {
         };
         let err = cc_switch_to_tokenicode(&row).unwrap_err();
         assert!(err.contains("ANTHROPIC_BASE_URL"));
+    }
+
+    #[test]
+    fn test_strip_context_marker() {
+        // CC-Switch routing markers are stripped; real codes are untouched.
+        assert_eq!(strip_context_marker("GLM-5.2[1M]"), "GLM-5.2");
+        assert_eq!(strip_context_marker("MiniMax-M3[1M]"), "MiniMax-M3");
+        assert_eq!(strip_context_marker("model[200k]"), "model");
+        assert_eq!(strip_context_marker("claude-opus-4-6[1m]"), "claude-opus-4-6");
+        // No marker → unchanged (real DeepSeek code must survive verbatim).
+        assert_eq!(strip_context_marker("deepseek-v4-pro"), "deepseek-v4-pro");
+        assert_eq!(strip_context_marker("ark-code-latest"), "ark-code-latest");
+        // Non-size brackets are left intact.
+        assert_eq!(strip_context_marker("weird[beta]"), "weird[beta]");
+    }
+
+    #[test]
+    fn test_convert_strips_context_window_marker() {
+        // Regression for 400 [1211] 模型不存在: a GLM-style provider that stores
+        // "GLM-5.2[1M]" must import the bare "GLM-5.2" upstream model code.
+        let row = CCSwitchProvider {
+            id: "glm".into(),
+            app_type: "claude".into(),
+            name: "智谱".into(),
+            settings_config: r#"{"env":{"ANTHROPIC_BASE_URL":"https://open.bigmodel.cn/api/anthropic","ANTHROPIC_AUTH_TOKEN":"k","ANTHROPIC_DEFAULT_OPUS_MODEL":"GLM-5.2[1M]","ANTHROPIC_DEFAULT_SONNET_MODEL":"GLM-5.2[1M]","ANTHROPIC_DEFAULT_HAIKU_MODEL":"GLM-4.7"}}"#.into(),
+            meta: r#"{"apiFormat":"anthropic"}"#.into(),
+            is_current: true,
+            created_at: None,
+            sort_index: None,
+        };
+        let tp = cc_switch_to_tokenicode(&row).expect("conversion should succeed");
+        assert_eq!(tp.modelMappings[0].providerModel, "GLM-5.2");
+        assert_eq!(tp.modelMappings[1].providerModel, "GLM-5.2");
+        assert_eq!(tp.modelMappings[2].providerModel, "GLM-4.7");
+        assert!(
+            tp.modelMappings.iter().all(|m| !m.providerModel.contains('[')),
+            "context-window markers must be stripped from the model code"
+        );
+    }
+
+    #[test]
+    fn test_convert_prefers_clean_model_name_env_var() {
+        // CC-Switch provides *_MODEL_NAME env vars that are always the clean upstream
+        // code. Even if *_MODEL still carries a marker, we must prefer the clean name.
+        let row = CCSwitchProvider {
+            id: "glm_name".into(),
+            app_type: "claude".into(),
+            name: "智谱".into(),
+            settings_config: r#"{"env":{"ANTHROPIC_BASE_URL":"https://open.bigmodel.cn/api/anthropic","ANTHROPIC_AUTH_TOKEN":"k","ANTHROPIC_DEFAULT_OPUS_MODEL":"GLM-5.2[1M]","ANTHROPIC_DEFAULT_OPUS_MODEL_NAME":"GLM-5.2","ANTHROPIC_DEFAULT_SONNET_MODEL":"GLM-5.2[1M]","ANTHROPIC_DEFAULT_SONNET_MODEL_NAME":"GLM-5.2","ANTHROPIC_DEFAULT_HAIKU_MODEL":"GLM-4.7[1M]","ANTHROPIC_DEFAULT_HAIKU_MODEL_NAME":"GLM-4.7"}}"#.into(),
+            meta: r#"{"apiFormat":"anthropic"}"#.into(),
+            is_current: true,
+            created_at: None,
+            sort_index: None,
+        };
+        let tp = cc_switch_to_tokenicode(&row).expect("conversion should succeed");
+        assert_eq!(tp.modelMappings[0].providerModel, "GLM-5.2");
+        assert_eq!(tp.modelMappings[1].providerModel, "GLM-5.2");
+        assert_eq!(tp.modelMappings[2].providerModel, "GLM-4.7");
     }
 }

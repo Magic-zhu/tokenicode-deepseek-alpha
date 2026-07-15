@@ -20,7 +20,11 @@ import { AgentPanel } from '../agents/AgentPanel';
 import { bridge, onClaudeStream, onClaudeStderr } from '../../lib/tauri-bridge';
 import { open } from '@tauri-apps/plugin-dialog';
 import { useT } from '../../lib/i18n';
-import { envFingerprint, resolveModelForProvider, resolveThinkingLevelForProvider } from '../../lib/api-provider';
+import {
+  envFingerprint,
+  resolveModelForCli,
+  resolveThinkingLevelForProvider,
+} from '../../lib/api-provider';
 import { useProviderStore } from '../../stores/providerStore';
 import { MarkdownRenderer } from '../shared/MarkdownRenderer';
 import { SetupWizard } from '../setup/SetupWizard';
@@ -268,7 +272,7 @@ function ActivityIndicator({ activityStatus, sessionMeta }: {
   const contextWindowMode = useSettingsStore((s) => s.contextWindowMode);
   const resolvedModel = sessionMeta.spawnedModel
     || sessionMeta.snapshotModel
-    || resolveModelForProvider(selectedModel);
+    || resolveModelForCli(selectedModel);
   const contextWindow = getContextWindowForModel(
     resolvedModel,
     sessionMeta.snapshotContextWindowMode ?? contextWindowMode,
@@ -326,7 +330,7 @@ function ContextMeter({ sessionMeta, tabId, sessionStatus }: {
   const modelForContext = sessionMeta.spawnedModel
     || sessionMeta.snapshotModel
     || sessionMeta.model
-    || resolveModelForProvider(selectedModel);
+    || resolveModelForCli(selectedModel);
   const effectiveContextMode = sessionMeta.snapshotContextWindowMode ?? contextWindowMode;
   const contextWindow = getContextWindowForModel(modelForContext, effectiveContextMode);
   const compactThreshold = getAutoCompactThreshold(modelForContext, effectiveContextMode, autoCompactThresholdTokens);
@@ -1028,18 +1032,18 @@ async function startDraftSession(folderPath: string) {
     const thinkingSetting = useSettingsStore.getState().thinkingLevel;
     const contextWindowMode = useSettingsStore.getState().contextWindowMode;
     const providerId = useProviderStore.getState().activeProviderId || null;
-    const resolvedModel = resolveModelForProvider(selectedModel);
+    const cliModel = resolveModelForCli(selectedModel);
     const session = await bridge.startSession({
       prompt: '',  // empty = pre-warm, no message sent
       cwd: folderPath,
-      model: resolvedModel,
+      model: cliModel,
       session_id: preWarmId,
       thinking_level: resolveThinkingLevelForProvider(
         selectedModel,
         thinkingSetting,
       ),
       provider_id: providerId || undefined,
-      context_window: getContextWindowForModel(resolvedModel, contextWindowMode),
+      context_window: getContextWindowForModel(cliModel, contextWindowMode),
       permission_mode: mapSessionModeToPermissionMode(sessionMode),
     });
 
@@ -1054,7 +1058,7 @@ async function startDraftSession(folderPath: string) {
       snapshotThinking: thinkingSetting,
       snapshotContextWindowMode: contextWindowMode,
       snapshotProviderId: providerId,
-      spawnedModel: resolvedModel,
+      spawnedModel: selectedModel,
     });
 
     // Register stdinId → tabId mapping for background stream routing

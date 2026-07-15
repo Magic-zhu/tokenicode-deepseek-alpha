@@ -17,6 +17,7 @@ export function ProviderManager({ alwaysExpanded = false }: { alwaysExpanded?: b
   const setActive = useProviderStore((s) => s.setActive);
   const deleteProvider = useProviderStore((s) => s.deleteProvider);
   const addProvider = useProviderStore((s) => s.addProvider);
+  const updateProvider = useProviderStore((s) => s.updateProvider);
 
   const [collapsed, setCollapsed] = useState(alwaysExpanded ? false : true);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -94,12 +95,20 @@ export function ProviderManager({ alwaysExpanded = false }: { alwaysExpanded?: b
 
       // Add each provider from cc-switch
       ccProviders.forEach((ccProvider) => {
-        // Check if provider already exists (by baseUrl + apiKey combination)
-        const exists = providers.some(
+        // Match an existing provider by baseUrl + apiKey combination.
+        const existing = providers.find(
           (p) => p.baseUrl === ccProvider.baseUrl && p.apiKey === ccProvider.apiKey
         );
 
-        if (!exists) {
+        if (existing) {
+          // Re-sync heals stale entries — e.g. providers imported before the
+          // model-fallback fix that still carry bogus deepseek-v4-* mappings
+          // (which cause 400 [1211] 模型不存在). Refresh mappings from cc-switch.
+          updateProvider(existing.id, {
+            modelMappings: ccProvider.modelMappings,
+            extra_env: ccProvider.extra_env,
+          });
+        } else {
           addProvider({
             name: ccProvider.name,
             baseUrl: ccProvider.baseUrl,
@@ -119,7 +128,7 @@ export function ProviderManager({ alwaysExpanded = false }: { alwaysExpanded?: b
     } finally {
       setCCSyncLoading(false);
     }
-  }, [addProvider, providers]);
+  }, [addProvider, updateProvider, providers]);
 
   const handleImport = useCallback(async () => {
     const { open: openDialog } = await import('@tauri-apps/plugin-dialog');

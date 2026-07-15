@@ -83,10 +83,29 @@ const CLI_MODEL_MAP: Partial<Record<ModelId, string>> = {
   'claude-opus-4-6-1m': 'claude-opus-4-6[1m]',
 };
 
+export function resolveModelForCli(selectedModel: string): string {
+  // The model ID we pass to the CLI as --model.
+  // For all providers (including active third-party providers), we pass the
+  // original UI-selected Anthropic-style model ID. The CLI then maps this tier to
+  // the actual upstream model via ANTHROPIC_DEFAULT_*_MODEL env vars (set by
+  // resolve_provider_env for non-Anthropic providers). For the 1M variant we
+  // apply the CLI's own marker convention.
+  return CLI_MODEL_MAP[selectedModel as ModelId] ?? selectedModel;
+}
+
 export function resolveModelForProvider(selectedModel: string): string {
   const r = resolveModelOrError(selectedModel);
   const model = r.ok ? r.model : selectedModel;
-  return CLI_MODEL_MAP[model as ModelId] ?? model;
+  const resolved = CLI_MODEL_MAP[model as ModelId] ?? model;
+  const active = useProviderStore.getState().getActive();
+  console.log('[resolveModelForProvider]', {
+    selectedModel,
+    activeProviderId: active?.id,
+    activeProviderName: active?.name,
+    mappings: active?.modelMappings,
+    resolvedModel: resolved,
+  });
+  return resolved;
 }
 
 export function supportsDeepSeekThinking(model: string): boolean {

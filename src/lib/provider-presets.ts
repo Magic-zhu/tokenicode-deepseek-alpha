@@ -51,9 +51,9 @@ export const PROVIDER_PRESETS: PresetProvider[] = [
     keyUrl: 'https://bigmodel.cn/usercenter/proj-mgmt/apikeys',
     thinkingSupport: 'full',
     defaultModels: {
-      opus: 'glm-5',
-      sonnet: 'glm-5-turbo',
-      haiku: 'glm-4.7',
+      opus: 'GLM-5.2',
+      sonnet: 'GLM-5.2',
+      haiku: 'GLM-4.7',
     },
   },
   {
@@ -94,9 +94,9 @@ export const PROVIDER_PRESETS: PresetProvider[] = [
     keyUrl: 'https://platform.minimaxi.com/user-center/basic-information/interface-key',
     thinkingSupport: 'full',
     defaultModels: {
-      opus: 'MiniMax-M2.7',
-      sonnet: 'MiniMax-M2.5',
-      haiku: 'MiniMax-M2.1',
+      opus: 'MiniMax-M3',
+      sonnet: 'MiniMax-M3',
+      haiku: 'MiniMax-M2.7-highspeed',
     },
   },
   {

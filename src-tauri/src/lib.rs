@@ -1256,6 +1256,44 @@ fn resolve_provider_env(
             .or_insert_with(|| "1".to_string());
     }
 
+    // Set ANTHROPIC_DEFAULT_*_MODEL env vars so the CLI can map Anthropic tier IDs
+    // to the actual upstream model codes for non-Anthropic providers.
+    // This mirrors how CC-Switch configures the CLI and is required for providers like
+    // MiniMax, Zhipu, etc., where the CLI must not send the upstream model code as
+    // the literal --model value.
+    if !is_native_anthropic {
+        for m in &provider.model_mappings {
+            let (model_key, name_key) = match m.tier.as_str() {
+                "opus" => ("ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL_NAME"),
+                "sonnet" => ("ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL_NAME"),
+                "haiku" => ("ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL_NAME"),
+                _ => continue,
+            };
+            if !m.provider_model.is_empty() {
+                // Set both the *_MODEL and *_MODEL_NAME env vars so the CLI can use
+                // whichever key it prefers. We use the cleaned upstream model code
+                // (CC-Switch's _MODEL_NAME value) as the canonical model name.
+                env.insert(model_key.to_string(), m.provider_model.clone());
+                env.insert(name_key.to_string(), m.provider_model.clone());
+            }
+        }
+        // Remove inherited CC-Switch / shell model env vars to avoid them overriding
+        // the provider's explicit mapping.
+        for key in &[
+            "ANTHROPIC_MODEL",
+            "ANTHROPIC_DEFAULT_OPUS_MODEL",
+            "ANTHROPIC_DEFAULT_OPUS_MODEL_NAME",
+            "ANTHROPIC_DEFAULT_SONNET_MODEL",
+            "ANTHROPIC_DEFAULT_SONNET_MODEL_NAME",
+            "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+            "ANTHROPIC_DEFAULT_HAIKU_MODEL_NAME",
+            "ANTHROPIC_DEFAULT_FABLE_MODEL",
+            "ANTHROPIC_DEFAULT_FABLE_MODEL_NAME",
+        ] {
+            keys_to_remove.push(key.to_string());
+        }
+    }
+
     // No extra CLI args needed — env vars set on the process take precedence.
     // Previously we used --setting-sources project,local to skip user settings,
     // but that broke directories without .claude/ (e.g. empty/new folders) because
@@ -1275,6 +1313,51 @@ async fn import_cc_switch_providers() -> Result<Vec<cc_switch::TokenicodeProvide
 #[tauri::command]
 async fn check_cc_switch_available() -> bool {
     cc_switch::find_cc_switch_db().is_some()
+}
+
+/// Diagnostic log: capture the exact model/args/env sent to the CLI.
+/// This is written to ~/.tokenicode/debug_session.log so we can verify
+/// which model code actually reaches the upstream when 400 [1211] occurs.
+fn write_session_debug_log(
+    provider_id: Option<&str>,
+    model: Option<&str>,
+    context_window: Option<u32>,
+    resolved_env: &HashMap<String, String>,
+    args: &[String],
+) -> Result<(), String> {
+    let data_dir = safe_data_dir()?;
+    let path = data_dir.join("debug_session.log");
+    let now = chrono::Local::now().to_rfc3339();
+    let mut lines: Vec<String> = Vec::new();
+    lines.push(format!("[{}] start_claude_session", now));
+    lines.push(format!("provider_id={:?}", provider_id));
+    lines.push(format!("model={:?}", model));
+    lines.push(format!("context_window={:?}", context_window));
+    lines.push("args:".to_string());
+    for a in args {
+        lines.push(format!("  {}", a));
+    }
+    lines.push("resolved_env (secrets masked):".to_string());
+    for (k, v) in resolved_env.iter() {
+        let lower = k.to_lowercase();
+        let masked = if lower.contains("key") || lower.contains("token") {
+            format!("{}=<{} chars>", k, v.chars().count())
+        } else {
+            format!("{}={}", k, v)
+        };
+        lines.push(masked);
+    }
+    lines.push("---".to_string());
+
+    std::fs::create_dir_all(&data_dir).map_err(|e| format!("create data dir: {}", e))?;
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .map_err(|e| format!("open debug log: {}", e))?;
+    use std::io::Write;
+    writeln!(file, "{}", lines.join("\n")).map_err(|e| format!("write debug log: {}", e))?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -1368,6 +1451,19 @@ async fn start_claude_session(
 
     // Append provider-specific CLI args (e.g. --setting-sources project,local)
     args.extend(provider_extra_args);
+
+    // Diagnostic logging: write exactly what model/env/args we are about to
+    // send to the CLI. This lets us verify the model code is clean when the
+    // upstream returns 400 [1211] 模型不存在.
+    if let Err(e) = write_session_debug_log(
+        params.provider_id.as_deref(),
+        params.model.as_deref(),
+        params.context_window,
+        &resolved_env,
+        &args,
+    ) {
+        eprintln!("[TOKENICODE] debug log failed: {}", e);
+    }
 
     // Inject effort level env var for non-off thinking levels
     if thinking_level != "off" {

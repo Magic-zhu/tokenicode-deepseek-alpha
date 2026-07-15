@@ -21,7 +21,12 @@ import { useSessionStore } from '../../stores/sessionStore';
 import { useT } from '../../lib/i18n';
 import { SlashCommandPopover, getFilteredCommandList } from './SlashCommandPopover';
 import { useCommandStore } from '../../stores/commandStore';
-import { envFingerprint, resolveModelForProvider, resolveModelOrError, resolveThinkingLevelForProvider } from '../../lib/api-provider';
+import {
+  envFingerprint,
+  resolveModelForCli,
+  resolveModelOrError,
+  resolveThinkingLevelForProvider,
+} from '../../lib/api-provider';
 import { useProviderStore } from '../../stores/providerStore';
 import { PROVIDER_PRESETS } from '../../lib/provider-presets';
 import { displayDeepSeekModelName } from '../../lib/deepseek-models';
@@ -921,7 +926,7 @@ export function InputBar() {
           } else {
           // Check if model changed since this process was spawned.
           // If so, kill the stale process and fall through to spawn a new one with --resume.
-          const currentModel = resolveModelForProvider(selectedModel);
+          const currentModel = selectedModel;
           const spawnedModel = getActiveTabState().sessionMeta.spawnedModel;
           if (spawnedModel && currentModel !== spawnedModel) {
             const oldShort = MODEL_OPTIONS.find((m) => m.id === spawnedModel)?.short ?? displayDeepSeekModelName(spawnedModel);
@@ -955,7 +960,7 @@ export function InputBar() {
             sentViaStdin = true;
             // Defensive: ensure spawnedModel is always recorded after first successful stdin send
             if (!getActiveTabState().sessionMeta.spawnedModel) {
-              setSessionMeta(tabId, { spawnedModel: resolveModelForProvider(selectedModel) });
+              setSessionMeta(tabId, { spawnedModel: selectedModel });
             }
           } catch (stdinErr) {
             // stdin write failed (broken pipe — process already exited).
@@ -1124,13 +1129,13 @@ export function InputBar() {
         const liveContextWindowMode = useSettingsStore.getState().contextWindowMode;
         const liveThinkingLevel = resolveThinkingLevelForProvider(selectedModel, liveThinkingSetting);
         const liveProviderId = useProviderStore.getState().activeProviderId || null;
-        const liveResolvedModel = resolveModelForProvider(selectedModel);
-        const liveContextWindow = getContextWindowForModel(liveResolvedModel, liveContextWindowMode);
+        const liveCliModel = resolveModelForCli(selectedModel);
+        const liveContextWindow = getContextWindowForModel(liveCliModel, liveContextWindowMode);
         console.log('[TOKENICODE:session] starting session', { cwd, stdinId: preGeneratedId, mode: liveSessionMode, provider: liveProviderId });
         const session = await bridge.startSession({
           prompt: text,
           cwd,
-          model: liveResolvedModel,
+          model: liveCliModel,
           session_id: preGeneratedId,
           resume_session_id: existingSessionId || undefined,
           thinking_level: liveThinkingLevel,
@@ -1151,7 +1156,7 @@ export function InputBar() {
           snapshotThinking: liveThinkingSetting,
           snapshotContextWindowMode: liveContextWindowMode,
           snapshotProviderId: liveProviderId,
-          spawnedModel: liveResolvedModel,
+          spawnedModel: selectedModel,
         });
         // Note: stdinId → tabId mapping already registered before listener setup (TK-329)
 

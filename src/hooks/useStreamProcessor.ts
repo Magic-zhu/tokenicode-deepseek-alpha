@@ -11,7 +11,11 @@ import { useSessionStore } from '../stores/sessionStore';
 import { useAgentStore, resolveAgentId, getAgentDepth } from '../stores/agentStore';
 import { useFileStore } from '../stores/fileStore';
 import { bridge, onClaudeStream, onClaudeStderr } from '../lib/tauri-bridge';
-import { envFingerprint, resolveModelForProvider, resolveThinkingLevelForProvider } from '../lib/api-provider';
+import {
+  envFingerprint,
+  resolveModelForCli,
+  resolveThinkingLevelForProvider,
+} from '../lib/api-provider';
 import { useProviderStore } from '../stores/providerStore';
 import { t } from '../lib/i18n';
 
@@ -1558,12 +1562,12 @@ export function useStreamProcessor(config: StreamProcessorConfig) {
                 (window as any).__claudeUnlisteners[retryId] = () => { retryUnlisten(); retryUnlistenStderr(); };
                 (window as any).__claudeUnlisten = (window as any).__claudeUnlisteners[retryId];
 
-                const retryResolvedModel = resolveModelForProvider(selectedModel);
+                const retryCliModel = resolveModelForCli(selectedModel);
                 const retryContextWindowMode = useSettingsStore.getState().contextWindowMode;
                 const session = await bridge.startSession({
                   prompt: retryText,
                   cwd,
-                  model: retryResolvedModel,
+                  model: retryCliModel,
                   session_id: retryId,
                   // No resume_session_id — fresh start to avoid thinking signature issue
                   thinking_level: resolveThinkingLevelForProvider(
@@ -1572,7 +1576,7 @@ export function useStreamProcessor(config: StreamProcessorConfig) {
                   ),
                   session_mode: (sessionMode === 'ask' || sessionMode === 'plan') ? sessionMode : undefined,
                   provider_id: useProviderStore.getState().activeProviderId || undefined,
-                  context_window: getContextWindowForModel(retryResolvedModel, retryContextWindowMode),
+                  context_window: getContextWindowForModel(retryCliModel, retryContextWindowMode),
                   permission_mode: mapSessionModeToPermissionMode(sessionMode),
                 });
 
@@ -1581,7 +1585,7 @@ export function useStreamProcessor(config: StreamProcessorConfig) {
                   stdinId: retryId,
                   envFingerprint: envFingerprint(),
                   snapshotContextWindowMode: retryContextWindowMode,
-                  spawnedModel: retryResolvedModel,
+                  spawnedModel: selectedModel,
                 });
                 const tabId = useSessionStore.getState().selectedSessionId;
                 if (tabId) useSessionStore.getState().registerStdinTab(retryId, tabId);

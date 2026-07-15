@@ -36,6 +36,24 @@ export function normalizeProviderModelName(model: string | undefined | null): st
   return model.trim();
 }
 
+/**
+ * Strip a CC-Switch context-window routing marker from a provider model code.
+ *
+ * CC-Switch stores model codes like `GLM-5.2[1M]` / `MiniMax-M3[1M]`, where the
+ * trailing `[1M]` (or `[200k]`, …) is a routing annotation, NOT part of the
+ * upstream model code. Forwarding it verbatim makes the upstream reject the
+ * request with `400 [1211] 模型不存在` (it expects the bare `GLM-5.2`, which is
+ * exactly what CC-Switch also stores in `ANTHROPIC_DEFAULT_*_MODEL_NAME`).
+ *
+ * TOKENICODE declares the 1M context window separately via `contextWindowMode`
+ * ("声明 1M"), so the model code itself must stay clean. Any value without such
+ * a marker is returned verbatim (e.g. the real `deepseek-v4-pro` code that
+ * api.deepseek.com genuinely expects is left untouched).
+ */
+export function stripContextWindowMarker(model: string | undefined | null): string {
+  return (model ?? '').trim().replace(/\s*\[\s*\d+\s*[mMkK]\s*\]\s*$/, '');
+}
+
 export function displayDeepSeekModelName(model: string | undefined | null): string {
   const normalized = normalizeDeepSeekModelName(model);
   if (normalized === DEEPSEEK_V4_PRO) return DEEPSEEK_V4_PRO_LABEL;

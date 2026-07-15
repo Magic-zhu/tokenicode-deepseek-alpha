@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { bridge, type ProvidersFile } from '../lib/tauri-bridge';
-import { normalizeProviderModelName } from '../lib/deepseek-models';
+import { normalizeProviderModelName, stripContextWindowMarker } from '../lib/deepseek-models';
 
 export interface ModelMapping {
   /** Standard tier ('opus'|'sonnet'|'haiku') or a specific model ID for direct mapping */
@@ -54,7 +54,10 @@ function normalizeProvider(p: ApiProvider): ApiProvider {
     ...p,
     modelMappings: p.modelMappings.map((m) => ({
       ...m,
-      providerModel: normalizeProviderModelName(m.providerModel),
+      // stripContextWindowMarker heals imported entries that stored a CC-Switch
+      // routing marker (e.g. "GLM-5.2[1M]") which the upstream rejects with
+      // 400 [1211]; normalizeProviderModelName is a pass-through trim.
+      providerModel: normalizeProviderModelName(stripContextWindowMarker(m.providerModel)),
     })),
   };
 }
